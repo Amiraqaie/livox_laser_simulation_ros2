@@ -8,7 +8,7 @@
 #include <gazebo/physics/World.hh>
 #include <gazebo/sensors/RaySensor.hh>
 #include <gazebo/transport/Node.hh>
-#include <chrono>
+#include <cstdint>
 #include "ros2_livox/livox_points_plugin.h"
 #include "ros2_livox/csv_reader.hpp"
 #include "ros2_livox/livox_ode_multiray_shape.h"
@@ -132,23 +132,24 @@ namespace gazebo
         // Initialize ray scan point pairs
         InitializeRays(points_pair, rayShape);
         rayShape->Update();
+        const auto scan_time = world->SimTime();
+        const rclcpp::Time scan_stamp(scan_time.sec, scan_time.nsec, RCL_ROS_TIME);
 
         // Create laser scan message and set the timestamp
-        msgs::Set(laserMsg.mutable_time(), world->SimTime());
+        msgs::Set(laserMsg.mutable_time(), scan_time);
         msgs::LaserScan *scan = laserMsg.mutable_scan();
         InitializeScan(scan);
 
         // Create a custom message pp_livox for publishing Livox CustomMsg type messages
         livox_ros_driver2::msg::CustomMsg pp_livox;
-        pp_livox.header.stamp = node_->get_clock()->now();
+        pp_livox.header.stamp = scan_stamp;
         pp_livox.header.frame_id = raySensor->Name();
+        pp_livox.timebase = static_cast<std::uint64_t>(scan_stamp.nanoseconds());
         int count = 0;
-        boost::chrono::high_resolution_clock::time_point start_time = boost::chrono::high_resolution_clock::now();
 
         // For publishing PointCloud2 type messages
         sensor_msgs::msg::PointCloud cloud;
-        cloud.header.stamp = node_->get_clock()->now();
-        cloud.header.frame_id = raySensor->Name();
+        cloud.header = pp_livox.header;
         auto &clouds = cloud.points;
 
         // Iterate over ray scan point pairs
@@ -193,10 +194,8 @@ namespace gazebo
             clouds.back().y = point.Y();
             clouds.back().z = point.Z();
 
-            // Calculate timestamp offset
-            boost::chrono::high_resolution_clock::time_point end_time = boost::chrono::high_resolution_clock::now();
-            boost::chrono::nanoseconds elapsed_time = boost::chrono::duration_cast<boost::chrono::nanoseconds>(end_time - start_time);
-            p.offset_time = elapsed_time.count();
+            // Gazebo raycasts all points in this scan at one simulation time.
+            p.offset_time = 0;
 
             // Add point cloud data to the CustomMsg message
             pp_livox.points.push_back(p);
