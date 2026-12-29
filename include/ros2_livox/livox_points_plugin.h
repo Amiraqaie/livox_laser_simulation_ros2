@@ -115,6 +115,8 @@ namespace gazebo
 
       // Timer reads atomics only, never the sensor or its scan buffers.
       struct ScanStats {
+        uint64_t last = 0;
+        bool stalled = false;
         std::atomic<uint64_t> callbacks{0}, rays{0}, custom{0}, cloud{0};
         std::atomic<int64_t> stamp{0}, custom_us{0}, cloud_us{0};
         std::atomic<int> points{0};

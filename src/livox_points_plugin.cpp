@@ -80,9 +80,9 @@ namespace gazebo
         auto pub = custom_pub;
         auto logger = node_->get_logger();
         diagnostics_ = node_->create_wall_timer(std::chrono::seconds(1),
-            [stats, pub, logger, last = uint64_t(0), stalled = false]() mutable {
+            [stats, pub, logger]() {
                 const auto sent = stats->custom.load();
-                const bool idle = sent == last;
+                const bool idle = sent == stats->last;
                 std::ostringstream line;
                 line << "[LIVOX_TX] callbacks=" << stats->callbacks.load()
                      << " ray_updates=" << stats->rays.load() << " custom_sent=" << sent
@@ -91,10 +91,10 @@ namespace gazebo
                      << " custom_publish_us=" << stats->custom_us.load()
                      << " cloud2_publish_us=" << stats->cloud_us.load()
                      << " matched=" << pub->get_subscription_count();
-                if (idle || stalled) RCLCPP_WARN(logger, "%s %s", line.str().c_str(), idle ? "STALLED" : "RESUMED");
+                if (idle || stats->stalled) RCLCPP_WARN(logger, "%s %s", line.str().c_str(), idle ? "STALLED" : "RESUMED");
                 else RCLCPP_INFO(logger, "%s", line.str().c_str());
-                last = sent;
-                stalled = idle;
+                stats->last = sent;
+                stats->stalled = idle;
             });
 
         scanPub = node->Advertise<msgs::LaserScanStamped>(curr_scan_topic+"laserscan", 50);
