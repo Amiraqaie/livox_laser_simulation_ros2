@@ -5,6 +5,7 @@
 #ifndef SRC_GAZEBO_LIVOX_POINTS_PLUGIN_H
 #define SRC_GAZEBO_LIVOX_POINTS_PLUGIN_H
 
+#include <atomic>
 #include <gazebo/plugins/RayPlugin.hh>
 #include "livox_ode_multiray_shape.h"
 #include <gazebo_ros/node.hpp>
@@ -112,6 +113,14 @@ namespace gazebo
       int64_t maxPointSize = 1000;
       int64_t downSample = 1;
 
+      // Timer reads atomics only, never the sensor or its scan buffers.
+      struct ScanStats {
+        std::atomic<uint64_t> callbacks{0}, rays{0}, custom{0}, cloud{0};
+        std::atomic<int64_t> stamp{0}, custom_us{0}, cloud_us{0};
+        std::atomic<int> points{0};
+      };
+      std::shared_ptr<ScanStats> stats_{std::make_shared<ScanStats>()};
+      rclcpp::TimerBase::SharedPtr diagnostics_;
       double maxDist = 400.0;
       double minDist = 0.1;
    };

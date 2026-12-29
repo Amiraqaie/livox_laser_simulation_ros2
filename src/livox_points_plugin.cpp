@@ -1,3 +1,4 @@
+#include <sstream>
 #include <rclcpp/rclcpp.hpp>
 #include <gazebo_ros/node.hpp>
 #include <rclcpp/logging.hpp>
@@ -75,6 +76,26 @@ namespace gazebo
         cloud2_pub = node_->create_publisher<sensor_msgs::msg::PointCloud2>(curr_scan_topic + "_PointCloud2", 10);
         // CustomMsg publisher
         custom_pub = node_->create_publisher<livox_ros_driver2::msg::CustomMsg>(curr_scan_topic, 10);
+        auto stats = stats_;
+        auto pub = custom_pub;
+        auto logger = node_->get_logger();
+        diagnostics_ = node_->create_wall_timer(std::chrono::seconds(1),
+            [stats, pub, logger, last = uint64_t(0), stalled = false]() mutable {
+                const auto sent = stats->custom.load();
+                const bool idle = sent == last;
+                std::ostringstream line;
+                line << "[LIVOX_TX] callbacks=" << stats->callbacks.load()
+                     << " ray_updates=" << stats->rays.load() << " custom_sent=" << sent
+                     << " cloud2_sent=" << stats->cloud.load()
+                     << " scan_ns=" << stats->stamp.load() << " points=" << stats->points.load()
+                     << " custom_publish_us=" << stats->custom_us.load()
+                     << " cloud2_publish_us=" << stats->cloud_us.load()
+                     << " matched=" << pub->get_subscription_count();
+                if (idle || stalled) RCLCPP_WARN(logger, "%s %s", line.str().c_str(), idle ? "STALLED" : "RESUMED");
+                else RCLCPP_INFO(logger, "%s", line.str().c_str());
+                last = sent;
+                stalled = idle;
+            });
 
         scanPub = node->Advertise<msgs::LaserScanStamped>(curr_scan_topic+"laserscan", 50);
 
@@ -125,6 +146,7 @@ namespace gazebo
 
     void LivoxPointsPlugin::OnNewLaserScans()
 {
+    ++stats_->callbacks;
     // Check if rayShape has been initialized
     if (rayShape)
     {
@@ -132,6 +154,7 @@ namespace gazebo
         // Initialize ray scan point pairs
         InitializeRays(points_pair, rayShape);
         rayShape->Update();
+        ++stats_->rays;
         const auto scan_time = world->SimTime();
         const rclcpp::Time scan_stamp(scan_time.sec, scan_time.nsec, RCL_ROS_TIME);
 
@@ -206,13 +229,22 @@ namespace gazebo
 
         // Set the number of point cloud data and publish the CustomMsg message
         pp_livox.point_num = count;
+        stats_->stamp = scan_stamp.nanoseconds();
+        stats_->points = count;
+        using Clock = std::chrono::steady_clock;
+        auto before = Clock::now();
         custom_pub->publish(pp_livox);
+        stats_->custom_us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-before).count();
+        ++stats_->custom;
 
         // Publish PointCloud2 type message
         sensor_msgs::msg::PointCloud2 cloud2;
         sensor_msgs::convertPointCloudToPointCloud2(cloud, cloud2);
         cloud2.header = cloud.header;
+        before = Clock::now();
         cloud2_pub->publish(cloud2);
+        stats_->cloud_us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-before).count();
+        ++stats_->cloud;
     }
 }
 
