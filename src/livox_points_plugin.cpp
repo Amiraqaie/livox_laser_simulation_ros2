@@ -150,36 +150,34 @@ namespace gazebo
     // Check if rayShape has been initialized
     if (rayShape)
     {
-        std::vector<std::pair<int, AviaRotateInfo>> points_pair;
+        std::vector<ignition::math::Vector3d> directions;
         // Initialize ray scan point pairs
-        InitializeRays(points_pair, rayShape);
+        InitializeRays(directions, rayShape);
         rayShape->Update();
         ++stats_->rays;
         const auto scan_time = world->SimTime();
         const rclcpp::Time scan_stamp(scan_time.sec, scan_time.nsec, RCL_ROS_TIME);
 
-        // Create laser scan message and set the timestamp
-        msgs::Set(laserMsg.mutable_time(), scan_time);
-        msgs::LaserScan *scan = laserMsg.mutable_scan();
-        InitializeScan(scan);
+        // Gazebo transport is optional and independent of the Livox ROS stream.
+        if (scanPub && scanPub->HasConnections())
+        {
+            msgs::Set(laserMsg.mutable_time(), scan_time);
+            auto *scan = laserMsg.mutable_scan();
+            InitializeScan(scan);
+            scanPub->Publish(laserMsg);
+        }
 
         // Create a custom message pp_livox for publishing Livox CustomMsg type messages
         livox_ros_driver2::msg::CustomMsg pp_livox;
         pp_livox.header.stamp = scan_stamp;
         pp_livox.header.frame_id = raySensor->Name();
         pp_livox.timebase = static_cast<std::uint64_t>(scan_stamp.nanoseconds());
-        int count = 0;
+        pp_livox.points.reserve(directions.size());
 
-        // For publishing PointCloud2 type messages
-        sensor_msgs::msg::PointCloud cloud;
-        cloud.header = pp_livox.header;
-        auto &clouds = cloud.points;
-
-        // Iterate over ray scan point pairs
-        for (auto &pair : points_pair)
+        for (size_t i = 0; i < directions.size(); ++i)
         {
-            auto range = rayShape->GetRange(pair.first);
-            auto intensity = rayShape->GetRetro(pair.first);
+            auto range = rayShape->GetRange(i);
+            auto intensity = rayShape->GetRetro(i);
 
             // Handle out-of-range data
             if (range >= RangeMax())
@@ -191,12 +189,7 @@ namespace gazebo
                 range = 0;
             }
 
-            // Calculate point cloud data
-            auto rotate_info = pair.second;
-            ignition::math::Quaterniond ray;
-            ray.Euler(ignition::math::Vector3d(0.0, rotate_info.zenith, rotate_info.azimuth));
-            auto axis = ray * ignition::math::Vector3d(1.0, 0.0, 0.0);
-            auto point = range * axis;
+            const auto point = range * directions[i];
 
             // Fill the CustomMsg point cloud message
             livox_ros_driver2::msg::CustomPoint p;
@@ -205,39 +198,41 @@ namespace gazebo
             p.z = point.Z();
             p.reflectivity = intensity;
 
-            // Fill the PointCloud point cloud message
-            clouds.emplace_back();
-            clouds.back().x = point.X();
-            clouds.back().y = point.Y();
-            clouds.back().z = point.Z();
-
-            // Fill the PointCloud point cloud message
-            clouds.emplace_back();
-            clouds.back().x = point.X();
-            clouds.back().y = point.Y();
-            clouds.back().z = point.Z();
-
             // Gazebo raycasts all points in this scan at one simulation time.
             p.offset_time = 0;
 
             // Add point cloud data to the CustomMsg message
             pp_livox.points.push_back(p);
-            count++;
         }
 
-        if (scanPub && scanPub->HasConnections()) scanPub->Publish(laserMsg);
-
-        // Set the number of point cloud data and publish the CustomMsg message
-        pp_livox.point_num = count;
+        pp_livox.point_num = pp_livox.points.size();
         stats_->stamp = scan_stamp.nanoseconds();
-        stats_->points = count;
+        stats_->points = pp_livox.point_num;
         using Clock = std::chrono::steady_clock;
         auto before = Clock::now();
         custom_pub->publish(pp_livox);
         stats_->custom_us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-before).count();
         ++stats_->custom;
 
-        // Publish PointCloud2 type message
+        // FAST-LIO consumes only CustomMsg. Keep the optional cloud's existing
+        // paired-point layout for clients that subscribe to it.
+        if (cloud2_pub->get_subscription_count() == 0 &&
+            cloud2_pub->get_intra_process_subscription_count() == 0)
+        {
+            stats_->cloud_us = 0;
+            return;
+        }
+        sensor_msgs::msg::PointCloud cloud;
+        cloud.header = pp_livox.header;
+        cloud.points.reserve(2 * pp_livox.points.size());
+        for (const auto &p : pp_livox.points)
+        {
+            geometry_msgs::msg::Point32 point;
+            point.x = p.x;
+            point.y = p.y;
+            point.z = p.z;
+            cloud.points.insert(cloud.points.end(), 2, point);
+        }
         sensor_msgs::msg::PointCloud2 cloud2;
         sensor_msgs::convertPointCloudToPointCloud2(cloud, cloud2);
         cloud2.header = cloud.header;
@@ -248,7 +243,7 @@ namespace gazebo
     }
 }
 
-    void LivoxPointsPlugin::InitializeRays(std::vector<std::pair<int, AviaRotateInfo>> &points_pair,
+    void LivoxPointsPlugin::InitializeRays(std::vector<ignition::math::Vector3d> &directions,
                                            boost::shared_ptr<physics::LivoxOdeMultiRayShape> &ray_shape)
     {
         auto &rays = ray_shape->RayShapes();
@@ -258,7 +253,7 @@ namespace gazebo
         int64_t end_index = currStartIndex + samplesStep;
         long unsigned int ray_index = 0;
         auto ray_size = rays.size();
-        points_pair.reserve(rays.size());
+        directions.reserve(rays.size());
         for (int k = currStartIndex; k < end_index; k += downSample)
         {
             auto index = k % maxPointSize;
@@ -270,7 +265,8 @@ namespace gazebo
             if (ray_index < ray_size)
             {
                 rays[ray_index]->SetPoints(start_point, end_point);
-                points_pair.emplace_back(ray_index, rotate_info);
+                // Reuse this quaternion for the outgoing point in the sensor frame.
+                directions.push_back(ray * ignition::math::Vector3d(1.0, 0.0, 0.0));
             }
             ray_index++;
         }

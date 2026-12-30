@@ -84,7 +84,7 @@ namespace gazebo
       virtual void OnNewLaserScans();
 
    private:
-      void InitializeRays(std::vector<std::pair<int, AviaRotateInfo>> &points_pair,
+      void InitializeRays(std::vector<ignition::math::Vector3d> &directions,
                           boost::shared_ptr<physics::LivoxOdeMultiRayShape> &ray_shape);
 
       void InitializeScan(msgs::LaserScan *&scan);
